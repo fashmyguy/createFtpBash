@@ -1,20 +1,15 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# --- Configuration ---
-FTP_USER="ftpuser"
-FTP_PASS="ChangeMe123!"   # Change this before running
-FTP_DIR="/home/$FTP_USER"
-
 # --- Install vsftpd ---
-sudo apt update
-sudo apt install -y vsftpd
+apt update
+apt install -y vsftpd
 
 # --- Backup original config ---
-sudo cp /etc/vsftpd.conf /etc/vsftpd.conf.bak
+cp /etc/vsftpd.conf /etc/vsftpd.conf.bak
 
-# --- Write a secure basic configuration ---
-sudo tee /etc/vsftpd.conf > /dev/null <<EOF
+# --- Write config allowing root FTP login, chrooted to /root ---
+tee /etc/vsftpd.conf > /dev/null <<'EOF'
 listen=YES
 listen_ipv6=NO
 anonymous_enable=NO
@@ -28,31 +23,41 @@ xferlog_enable=YES
 pasv_enable=YES
 pasv_min_port=40000
 pasv_max_port=50000
+
+# Allow root to log in over FTP
+userlist_enable=YES
+userlist_deny=NO
+userlist_file=/etc/vsftpd.userlist
 EOF
 
-# --- Create FTP user (no SSH shell) ---
-if ! id "$FTP_USER" &>/dev/null; then
-    sudo useradd -m -d "$FTP_DIR" -s /usr/sbin/nologin "$FTP_USER"
-    echo "$FTP_USER:$FTP_PASS" | sudo chpasswd
+# --- Explicitly allow root ---
+echo "root" > /etc/vsftpd.userlist
+
+# --- Ensure PAM allows root login ---
+if [ -f /etc/pam.d/vsftpd ]; then
+    sed -i 's/^#\?auth\s*required\s*pam_listfile.*$/auth required pam_listfile.so item=user sense=deny file=\/etc\/ftpusers onerr=succeed/' /etc/pam.d/vsftpd
+fi
+# Remove root from the deny list if present
+if [ -f /etc/ftpusers ]; then
+    sed -i '/^root$/d' /etc/ftpusers
 fi
 
-# --- Ensure home directory permissions ---
-sudo chown -R "$FTP_USER:$FTP_USER" "$FTP_DIR"
-sudo chmod 755 "$FTP_DIR"
+# --- Ensure /root is accessible and writable ---
+chmod 755 /root
 
-# --- Restart and enable vsftpd ---
-sudo systemctl restart vsftpd
-sudo systemctl enable vsftpd
+# --- Restart and enable ---
+systemctl restart vsftpd
+systemctl enable vsftpd
 
-# --- Firewall (UFW) ---
-if command -v ufw &>/dev/null && sudo ufw status | grep -q "Status: active"; then
-    sudo ufw allow 21/tcp
-    sudo ufw allow 40000:50000/tcp
-    sudo ufw reload
-    echo "[+] UFW rules added for FTP control and passive ports."
+# --- Firewall ---
+if command -v ufw &>/dev/null && ufw status | grep -q "Status: active"; then
+    ufw allow 21/tcp
+    ufw allow 40000:50000/tcp
+    ufw reload
+    echo "[+] UFW rules added."
 fi
 
-echo "[+] FTP server installed."
-echo "    User: $FTP_USER"
-echo "    Pass: $FTP_PASS"
-echo "    Port: 21 (control), 40000-50000 (passive data)"
+echo "[+] FTP server ready for root."
+echo "    User: root"
+echo "    Password: your root password"
+echo "    Port: 21 (control), 40000-50000 (passive)"
